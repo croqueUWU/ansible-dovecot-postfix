@@ -1,0 +1,172 @@
+---
+- name: Install postfix packages
+  apt:
+    name:
+      - postfix
+      - postfix-mysql
+      - sasl2-bin
+      - libsasl2-modules
+      - opendkim
+      - opendkim-tools
+      - mailutils
+    state: present
+  notify: restart postfix
+
+- name: Create vmail system user
+  user:
+    name: vmail
+    uid: 5000
+    system: true
+    home: /var/mail
+    shell: /sbin/nologin
+    create_home: false
+
+- name: Create vhosts directory
+  file:
+    path: /var/mail/vhosts
+    state: directory
+    owner: vmail
+    group: vmail
+    mode: "0770"
+
+- name: Create maildir per user
+  file:
+    path: "/var/mail/vhosts/{{ item.domain }}/{{ item.name }}/Maildir"
+    state: directory
+    owner: vmail
+    group: vmail
+    mode: "0770"
+    recurse: true
+  loop: "{{ mail_users }}"
+
+- name: Deploy virtual_domains
+  template:
+    src: virtual_domains.j2
+    dest: /etc/postfix/virtual_domains
+    owner: root
+    group: root
+    mode: "0644"
+  notify: restart postfix
+
+- name: Deploy virtual_mailboxes
+  template:
+    src: virtual_mailboxes.j2
+    dest: /etc/postfix/virtual_mailboxes
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - postmap virtual_mailboxes
+    - restart postfix
+
+- name: Deploy sasl_passwd
+  template:
+    src: sasl_passwd.j2
+    dest: /etc/postfix/sasl_passwd
+    owner: root
+    group: root
+    mode: "0600"
+  notify:
+    - postmap sasl_passwd
+    - restart postfix
+
+- name: Create /etc/mailname
+  copy:
+    content: "{{ postfix_mailname }}\n"
+    dest: /etc/mailname
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Deploy main.cf
+  template:
+    src: main.cf.j2
+    dest: /etc/postfix/main.cf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: restart postfix
+
+- name: Deploy master.cf
+  template:
+    src: master.cf.j2
+    dest: /etc/postfix/master.cf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: restart postfix
+
+- name: Create opendkim keys directory
+  file:
+    path: "/etc/opendkim/keys/{{ domain }}"
+    state: directory
+    owner: opendkim
+    group: opendkim
+    mode: "0750"
+
+- name: Generate DKIM keys
+  command: >
+    opendkim-genkey -s mail -d {{ domain }} -D /etc/opendkim/keys/{{ domain }}/
+  args:
+    creates: "/etc/opendkim/keys/{{ domain }}/mail.private"
+
+- name: Create opendkim TrustedHosts
+  copy:
+    dest: /etc/opendkim/TrustedHosts
+    content: |
+      127.0.0.1
+      localhost
+      {{ domain }}
+    owner: opendkim
+    group: opendkim
+    mode: "0640"
+  notify: restart opendkim
+
+- name: Run postmap on virtual_mailboxes
+  command: postmap /etc/postfix/virtual_mailboxes
+  args:
+    creates: /etc/postfix/virtual_mailboxes.db
+
+- name: Run postmap on sasl_passwd
+  command: postmap /etc/postfix/sasl_passwd
+  args:
+    creates: /etc/postfix/sasl_passwd.db
+
+- name: Deploy opendkim.conf
+  template:
+    src: opendkim.conf.j2
+    dest: /etc/opendkim.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: restart opendkim
+
+- name: Deploy KeyTable
+  template:
+    src: opendkim_keytable.j2
+    dest: /etc/opendkim/KeyTable
+    owner: opendkim
+    group: opendkim
+    mode: "0640"
+  notify: restart opendkim
+
+- name: Deploy SigningTable
+  template:
+    src: opendkim_signingtable.j2
+    dest: /etc/opendkim/SigningTable
+    owner: opendkim
+    group: opendkim
+    mode: "0640"
+  notify: restart opendkim
+
+- name: Start postfix
+  service:
+    name: postfix
+    state: started
+    enabled: true
+
+- name: Start opendkim
+  service:
+    name: opendkim
+    state: started
+    enabled: true

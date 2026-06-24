@@ -1,0 +1,15 @@
+---
+- name: restart amavis
+  service:
+    name: amavis
+    state: restarted
+
+- name: restart clamav-daemon
+  service:
+    name: clamav-daemon
+    state: restarted
+
+- name: reload postfix
+  service:
+    name: postfix
+    state: reloaded

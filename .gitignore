@@ -1,0 +1,21 @@
+# Ansible
+*.retry
+*.log
+nohup.out
+
+# Локальные секреты — НИКОГДА не коммитить
+vault.yml
+*.vault
+*vault_pass*
+.vault_pass
+group_vars/*vault*
+host_vars/*vault*
+secrets.yml
+
+# Редакторы и ОС
+.DS_Store
+*.swp
+*.swo
+*~
+.idea/
+.vscode/

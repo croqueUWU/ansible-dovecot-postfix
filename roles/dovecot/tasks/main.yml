@@ -1,0 +1,124 @@
+---
+- name: Install dovecot packages
+  apt:
+    name:
+      - dovecot-core
+      - dovecot-imapd
+      - dovecot-pop3d
+      - dovecot-lmtpd
+      - dovecot-sieve
+      - dovecot-managesieved
+    state: present
+  notify: restart dovecot
+
+- name: Create vmail group
+  group:
+    name: vmail
+    gid: 5000
+    system: true
+  ignore_errors: true
+
+- name: Create vmail user
+  user:
+    name: vmail
+    uid: 5000
+    group: vmail
+    system: true
+    shell: /sbin/nologin
+    home: /var/mail
+    create_home: false
+  ignore_errors: true
+
+- name: Create vhosts directory
+  file:
+    path: /var/mail/vhosts
+    state: directory
+    owner: vmail
+    group: vmail
+    mode: "0770"
+
+- name: Create maildir per user
+  file:
+    path: "/var/mail/vhosts/{{ item.domain }}/{{ item.name }}/Maildir"
+    state: directory
+    owner: vmail
+    group: vmail
+    mode: "0770"
+    recurse: true
+  loop: "{{ mail_users }}"
+
+- name: Deploy dovecot.conf
+  template:
+    src: dovecot.conf.j2
+    dest: /etc/dovecot/dovecot.conf
+    owner: root
+    group: dovecot
+    mode: "0640"
+  notify: restart dovecot
+
+- name: Deploy 10-auth.conf
+  template:
+    src: 10-auth.conf.j2
+    dest: /etc/dovecot/conf.d/10-auth.conf
+    owner: root
+    group: dovecot
+    mode: "0640"
+  notify: restart dovecot
+
+- name: Deploy 10-mail.conf
+  template:
+    src: 10-mail.conf.j2
+    dest: /etc/dovecot/conf.d/10-mail.conf
+    owner: root
+    group: dovecot
+    mode: "0640"
+  notify: restart dovecot
+
+- name: Deploy 10-ssl.conf
+  template:
+    src: 10-ssl.conf.j2
+    dest: /etc/dovecot/conf.d/10-ssl.conf
+    owner: root
+    group: dovecot
+    mode: "0640"
+  notify: restart dovecot
+
+- name: Deploy 10-master.conf
+  template:
+    src: 10-master.conf.j2
+    dest: /etc/dovecot/conf.d/10-master.conf
+    owner: root
+    group: dovecot
+    mode: "0640"
+  notify: restart dovecot
+
+- name: Generate password hashes
+  command: doveadm pw -s SHA512-CRYPT -p "{{ item.password }}"
+  register: dovecot_passwd_hashes
+  loop: "{{ mail_users }}"
+  changed_when: false
+
+- name: Deploy users passwd-file
+  copy:
+    dest: /etc/dovecot/users
+    content: |
+      {% for i in range(mail_users | length) %}
+      {{ mail_users[i].name }}@{{ mail_users[i].domain }}:{{ dovecot_passwd_hashes.results[i].stdout }}:5000:5000::/var/mail/vhosts/{{ mail_users[i].domain }}/{{ mail_users[i].name }}::userdb_quota_rule=*:storage={{ mail_users[i].quota }}
+      {% endfor %}
+    owner: root
+    group: dovecot
+    mode: "0640"
+  notify: restart dovecot
+
+- name: Generate password hashes
+  command: >
+    doveadm pw -s SHA512-CRYPT -p "{{ item.password }}"
+  register: dovecot_passwd_hashes
+  loop: "{{ mail_users }}"
+  changed_when: false
+
+- name: Start dovecot
+  service:
+    name: dovecot
+    state: started
+    enabled: true

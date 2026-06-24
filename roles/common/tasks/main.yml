@@ -1,0 +1,87 @@
+---
+- name: Update apt cache
+  apt:
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Install base packages
+  apt:
+    name:
+      - sudo
+      - curl
+      - wget
+      - unzip
+      - vim
+      - htop
+      - iptables
+      - iptables-persistent
+      - netfilter-persistent
+      - fail2ban
+      - certbot
+      - python3-certbot-nginx
+      - python3-passlib
+    state: present
+
+- name: Set timezone
+  timezone:
+    name: Europe/Moscow
+
+- name: Apply iptables rules
+  shell: |
+    iptables -F INPUT
+    iptables -F FORWARD
+    iptables -F OUTPUT
+    iptables -P OUTPUT ACCEPT
+    iptables -A INPUT -i lo -j ACCEPT
+    iptables -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    iptables -A INPUT -p icmp --icmp-type echo-request -j ACCEPT
+    iptables -A INPUT -p tcp --dport 22 -m conntrack --ctstate NEW -j ACCEPT
+    iptables -A INPUT -p tcp --dport 80 -m conntrack --ctstate NEW -j ACCEPT
+    iptables -A INPUT -p tcp --dport 443 -m conntrack --ctstate NEW -j ACCEPT
+    iptables -A INPUT -p tcp --dport 25 -m conntrack --ctstate NEW -j ACCEPT
+    iptables -A INPUT -p tcp --dport {{ postfix_smtps_port }} -m conntrack --ctstate NEW -j ACCEPT
+    iptables -A INPUT -p tcp --dport {{ dovecot_imaps_port }} -m conntrack --ctstate NEW -j ACCEPT
+    iptables -P INPUT DROP
+    iptables -P FORWARD DROP
+  args:
+    executable: /bin/bash
+
+- name: Save iptables rules
+  command: netfilter-persistent save
+  changed_when: false
+
+- name: Start fail2ban
+  service:
+    name: fail2ban
+    state: started
+    enabled: true
+
+- name: Allow www-data to run occ via sudo
+  lineinfile:
+    path: /etc/sudoers.d/www-data
+    create: true
+    line: "www-data ALL=(ALL) NOPASSWD: /usr/bin/php"
+    validate: "visudo -cf %s"
+    mode: "0440"
+
+- name: Obtain Let's Encrypt certificate
+  command: >
+    certbot certonly --webroot
+    -w /var/www/html
+    --non-interactive
+    --agree-tos
+    --email {{ letsencrypt_email }}
+    -d {{ domain }}
+    -d {{ nextcloud_domain }}
+  args:
+    creates: "/etc/letsencrypt/live/{{ domain }}/fullchain.pem"
+  when: use_letsencrypt | bool
+
+- name: Add certbot renewal cron job
+  cron:
+    name: "certbot renew"
+    hour: "3"
+    minute: "0"
+    job: "certbot renew --deploy-hook 'systemctl reload nginx postfix dovecot'"
+
+

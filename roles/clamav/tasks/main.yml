@@ -1,0 +1,98 @@
+---
+- name: Install ClamAV, Amavis and archive decoders
+  apt:
+    name:
+      - clamav-daemon
+      - clamav-freshclam
+      - amavisd-new
+      - arc
+      - arj
+      - cabextract
+      - cpio
+      - file
+      - lhasa
+      - nomarch
+      - pax
+      - p7zip-full
+      - unrar-free
+      - unzip
+      - zip
+    state: present
+    update_cache: true
+  notify:
+    - restart amavis
+    - restart clamav-daemon
+
+- name: Allow amavis to read the clamd socket (group membership)
+  user:
+    name: amavis
+    groups: clamav
+    append: true
+  notify: restart amavis
+
+- name: Allow clamd to read amavis temp files (group membership)
+  user:
+    name: clamav
+    groups: amavis
+    append: true
+  notify: restart clamav-daemon
+
+- name: Deploy amavis policy (enable AV, disable spam, ClamAV scanner)
+  template:
+    src: 50-user.j2
+    dest: /etc/amavis/conf.d/50-user
+    owner: root
+    group: root
+    mode: "0644"
+  notify: restart amavis
+
+- name: Point Postfix content_filter at amavis (port 10024)
+  command: postconf -e "content_filter=smtp-amavis:[127.0.0.1]:10024"
+  changed_when: true
+  notify: reload postfix
+
+- name: Add amavis transport and reinjection listener to master.cf
+  blockinfile:
+    path: /etc/postfix/master.cf
+    marker: "# {mark} ANSIBLE MANAGED BLOCK amavis"
+    block: "{{ lookup('template', 'postfix-amavis-master.j2') }}"
+  notify: reload postfix
+
+- name: Stop freshclam for one-off database download
+  service:
+    name: clamav-freshclam
+    state: stopped
+
+- name: Download initial virus database
+  command: freshclam
+  changed_when: true
+  failed_when: false
+
+- name: Create amavis dkim key directory
+  file:
+    path: /var/lib/amavis/dkim
+    state: directory
+    owner: amavis
+    group: amavis
+    mode: "0750"
+
+- name: Copy DKIM private key for amavis signing
+  copy:
+    src: "/etc/opendkim/keys/{{ domain }}/mail.private"
+    dest: /var/lib/amavis/dkim/mail.private
+    owner: amavis
+    group: amavis
+    mode: "0400"
+    remote_src: true
+  notify: restart amavis
+
+
+- name: Enable and start clamav and amavis services
+  service:
+    name: "{{ item }}"
+    state: started
+    enabled: true
+  loop:
+    - clamav-freshclam
+    - clamav-daemon
+    - amavis

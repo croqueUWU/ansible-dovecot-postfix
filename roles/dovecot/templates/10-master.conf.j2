@@ -1,0 +1,33 @@
+service imap-login {
+#  inet_listener imap {
+#    port = {{ dovecot_imaps_port }}
+#   }
+   inet_listener imaps {
+     port = {{ dovecot_imaps_port }}
+     ssl = yes 
+}
+}
+service lmtp {
+  unix_listener /var/spool/postfix/private/dovecot-lmtp {
+    mode = 0600
+    user = postfix
+    group = postfix
+  }
+}
+
+service auth {
+  unix_listener /var/spool/postfix/private/auth {
+    mode = 0660
+    user = postfix
+    group = postfix
+  }
+  unix_listener auth-userdb {
+    mode = 0660
+    user = vmail
+    group = vmail
+  }
+}
+
+service auth-worker {
+  user = vmail
+}

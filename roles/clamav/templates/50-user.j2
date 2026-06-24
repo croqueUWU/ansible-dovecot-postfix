@@ -1,0 +1,35 @@
+use strict;
+
+# --- Управляется Ansible (роль clamav) ---
+
+# Включить антивирусную проверку, отключить антиспам (SpamAssassin не используется)
+@bypass_virus_checks_maps = ();      # пустой список => письма всегда сканируются
+@bypass_spam_checks_maps  = (1);     # всегда пропускать антиспам-проверку
+
+$myhostname = '{{ domain }}';
+$mydomain   = '{{ domain }}';
+
+# Антивирусный демон ClamAV (clamd) через UNIX-сокет Debian
+@av_scanners = (
+  ['ClamAV-clamd',
+    \&ask_daemon, ["CONTSCAN {}\n", "/run/clamav/clamd.ctl"],
+    qr/\bOK$/m, qr/\bFOUND$/m,
+    qr/^.*?: (?!Infected Archive)(.*) FOUND$/m ],
+);
+
+# Действия с проблемными письмами
+$final_virus_destiny      = D_DISCARD;   # заражённое письмо отбрасывается
+$final_banned_destiny     = D_BOUNCE;    # запрещённые вложения возвращаются
+$final_bad_header_destiny = D_PASS;      # некорректные заголовки пропускаются
+
+$enable_dkim_signing = 1;
+dkim_key('{{ domain }}', 'mail', '/var/lib/amavis/dkim/mail.private');
+@dkim_signature_options_bysender_maps = ({
+  '{{ domain }}' => { d => '{{ domain }}', a => 'rsa-sha256', c => 'relaxed/simple' },
+  '.'            => { d => '{{ domain }}', a => 'rsa-sha256', c => 'relaxed/simple' },
+});
+$inet_socket_port = [10024, 10026];
+$interface_policy{'10026'} = 'ORIGINATING';
+$policy_bank{'ORIGINATING'} = { originating => 1 };
+
+1;  # обязательный возврат истинного значения

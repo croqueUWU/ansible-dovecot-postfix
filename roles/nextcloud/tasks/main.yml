@@ -1,0 +1,225 @@
+---
+- name: Install PHP and dependencies
+  apt:
+    name:
+      - sudo
+      - unzip
+      - php{{ nextcloud_php_version }}
+      - php{{ nextcloud_php_version }}-fpm
+      - php{{ nextcloud_php_version }}-cli
+      - php{{ nextcloud_php_version }}-mysql
+      - php{{ nextcloud_php_version }}-gd
+      - php{{ nextcloud_php_version }}-xml
+      - php{{ nextcloud_php_version }}-mbstring
+      - php{{ nextcloud_php_version }}-zip
+      - php{{ nextcloud_php_version }}-curl
+      - php{{ nextcloud_php_version }}-intl
+      - php{{ nextcloud_php_version }}-bcmath
+      - php{{ nextcloud_php_version }}-gmp
+      - php{{ nextcloud_php_version }}-imagick
+      - php{{ nextcloud_php_version }}-apcu
+      - php{{ nextcloud_php_version }}-redis
+      - php{{ nextcloud_php_version }}-imap
+      - nginx
+      - mariadb-server
+      - python3-pymysql
+      - redis-server
+    state: present
+  notify: restart php-fpm
+
+- name: Start php-fpm
+  service:
+    name: "php{{ nextcloud_php_version }}-fpm"
+    state: started
+    enabled: true
+
+- name: Start mariadb
+  service:
+    name: mariadb
+    state: started
+    enabled: true
+
+- name: Create nextcloud database
+  mysql_db:
+    name: "{{ nextcloud_db_name }}"
+    state: present
+    login_unix_socket: /var/run/mysqld/mysqld.sock
+
+- name: Create nextcloud db user
+  mysql_user:
+    name: "{{ nextcloud_db_user }}"
+    password: "{{ nextcloud_db_password }}"
+    priv: "{{ nextcloud_db_name }}.*:ALL"
+    state: present
+    login_unix_socket: /var/run/mysqld/mysqld.sock
+
+- name: Check if nextcloud is installed
+  stat:
+    path: "{{ nextcloud_webroot }}/occ"
+  register: nextcloud_installed
+
+- name: Download nextcloud
+  get_url:
+    url: "https://download.nextcloud.com/server/releases/nextcloud-{{ nextcloud_version }}.zip"
+    dest: "/tmp/nextcloud-{{ nextcloud_version }}.zip"
+    mode: "0644"
+  when: not nextcloud_installed.stat.exists
+
+- name: Extract nextcloud
+  unarchive:
+    src: "/tmp/nextcloud-{{ nextcloud_version }}.zip"
+    dest: /var/www/
+    remote_src: yes
+    owner: www-data
+    group: www-data
+  when: not nextcloud_installed.stat.exists
+
+- name: Create data directory
+  file:
+    path: "{{ nextcloud_data_dir }}"
+    state: directory
+    owner: www-data
+    group: www-data
+    mode: "0750"
+
+- name: Set webroot permissions
+  file:
+    path: "{{ nextcloud_webroot }}"
+    state: directory
+    owner: www-data
+    group: www-data
+    recurse: true
+
+- name: Deploy php-fpm pool
+  template:
+    src: nextcloud-php-fpm.conf.j2
+    dest: "/etc/php/{{ nextcloud_php_version }}/fpm/pool.d/nextcloud.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: restart php-fpm
+
+- name: Deploy temp nginx vhost
+  template:
+    src: nextcloud-nginx-temp.conf.j2
+    dest: /etc/nginx/sites-available/nextcloud
+    owner: root
+    group: root
+    mode: "0644"
+  notify: restart nginx
+
+- name: Enable nginx vhost
+  file:
+    src: /etc/nginx/sites-available/nextcloud
+    dest: /etc/nginx/sites-enabled/nextcloud
+    state: link
+  notify: restart nginx
+  
+- name: Remove default nginx vhost
+  file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  notify: restart nginx
+
+- name: Enable APCu for PHP CLI
+  copy:
+    dest: "/etc/php/{{ nextcloud_php_version }}/cli/conf.d/99-apcu-cli.ini"
+    content: |
+      apc.enable_cli=1
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Enable APCu for CLI
+  lineinfile:
+    path: "/etc/php/{{ nextcloud_php_version }}/cli/php.ini"
+    regexp: '^;?apc.enable_cli='
+    line: 'apc.enable_cli=1'
+
+- name: Restart php-fpm
+  service:
+    name: "php{{ nextcloud_php_version }}-fpm"
+    state: restarted
+
+
+- name: Run nextcloud installer
+  command: >
+    php occ maintenance:install
+    --database mysql
+    --database-name {{ nextcloud_db_name }}
+    --database-user {{ nextcloud_db_user }}
+    --database-pass {{ nextcloud_db_password }}
+    --database-host {{ nextcloud_db_host }}
+    --admin-user {{ nextcloud_admin_user }}
+    --admin-pass {{ nextcloud_admin_password }}
+    --data-dir {{ nextcloud_data_dir }}
+  args:
+    chdir: "{{ nextcloud_webroot }}"
+    creates: "{{ nextcloud_webroot }}/config/config.php"
+  become: true
+  become_user: www-data
+
+- name: Ensure writable fontconfig cache dir for www-data
+  file:
+    path: /var/www/.cache/fontconfig
+    state: directory
+    owner: www-data
+    group: www-data
+    mode: "0755"
+    recurse: true
+
+- name: Set trusted domain
+  command: >
+    php occ config:system:set trusted_domains 0 --value={{ nextcloud_domain }}
+  args:
+    chdir: "{{ nextcloud_webroot }}"
+  become: true
+  become_user: www-data
+  changed_when: false
+
+- name: Configure APCu and Redis cache
+  command: >
+    php occ config:system:set {{ item.key }} --value={{ item.value }} --type={{ item.type | default('string') }}
+  args:
+    chdir: "{{ nextcloud_webroot }}"
+  become: true
+  become_user: www-data
+  loop:
+    - { key: "memcache.locking", value: "\\OC\\Memcache\\Redis" }
+    - { key: "redis host",       value: "127.0.0.1" }
+    - { key: "redis port",       value: "6379", type: "integer" }
+    - { key: "default_phone_region", value: "RU" }
+  changed_when: false
+
+- name: Set memcache.local in config.php directly
+  lineinfile:
+    path: "{{ nextcloud_webroot }}/config/config.php"
+    insertbefore: '^\);'
+    line: "  'memcache.local' => '\\OC\\Memcache\\APCu',"
+    owner: www-data
+    group: www-data
+
+- name: Start nginx
+  service:
+    name: nginx
+    state: started
+    enabled: true
+
+- name: Start redis
+  service:
+    name: redis-server
+    state: started
+    enabled: true
+
+- name: Start php-fpm
+  service:
+    name: "php{{ nextcloud_php_version }}-fpm"
+    state: started
+    enabled: true
+
+- name: Add mail server to /etc/hosts
+  lineinfile:
+    path: /etc/hosts
+    regexp: '\s{{ domain }}$'
+    line: "127.0.0.1 {{ domain }}"
+    state: present 

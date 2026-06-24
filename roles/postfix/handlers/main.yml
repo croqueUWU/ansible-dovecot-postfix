@@ -1,0 +1,16 @@
+---
+- name: restart postfix
+  service:
+    name: postfix
+    state: restarted
+
+- name: restart opendkim
+  service:
+    name: opendkim
+    state: restarted
+
+- name: postmap virtual_mailboxes
+  command: postmap /etc/postfix/virtual_mailboxes
+
+- name: postmap sasl_passwd
+  command: postmap /etc/postfix/sasl_passwd

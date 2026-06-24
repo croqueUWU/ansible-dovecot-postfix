@@ -1,0 +1,128 @@
+#!/bin/sh
+# mailctl — управление пользователями (почта + Nextcloud).
+# Запускать от root.
+#   mailctl create <user> <password> [quota]
+#   mailctl passwd <user> <new_password>
+#   mailctl delete <user> [--purge]
+#   mailctl list
+
+set -eu
+
+DOMAIN="{{ domain }}"
+NC="{{ nextcloud_webroot }}"
+DUSERS="/etc/dovecot/users"
+PVMBOX="/etc/postfix/virtual_mailboxes"
+VBASE="/var/mail/vhosts"
+
+[ "$(id -u)" -eq 0 ] || { echo "ОШИБКА: запускай от root" >&2; exit 1; }
+
+cmd="${1:-}"
+user="${2:-}"
+email="$user@$DOMAIN"
+
+# проверка имени для команд, где оно нужно
+case "$cmd" in
+  create|passwd|delete)
+    case "$user" in
+      ""|*[!a-zA-Z0-9._-]*)
+        echo "ОШИБКА: задай корректное имя пользователя" >&2; exit 1 ;;
+    esac ;;
+esac
+
+case "$cmd" in
+
+  create)
+    pass="${3:-}"; quota="${4:-1G}"
+    [ -n "$pass" ] || { echo "use: mailctl create <user> <password> [quota]" >&2; exit 1; }
+    grep -q "^$email:" "$DUSERS" 2>/dev/null && { echo "ОШИБКА: $email уже есть" >&2; exit 1; }
+
+    echo ">> Dovecot: добавляю $email"
+    hash="$(doveadm pw -s SHA512-CRYPT -p "$pass")"
+    echo "$email:$hash:5000:5000::$VBASE/$DOMAIN/$user::userdb_quota_rule=*:storage=$quota" >> "$DUSERS"
+
+    echo ">> Postfix: добавляю ящик"
+    printf '%s\t%s/%s/Maildir/\n' "$email" "$DOMAIN" "$user" >> "$PVMBOX"
+    postmap "$PVMBOX"
+
+    echo ">> создаю Maildir"
+    mkdir -p "$VBASE/$DOMAIN/$user/Maildir/cur" \
+             "$VBASE/$DOMAIN/$user/Maildir/new" \
+             "$VBASE/$DOMAIN/$user/Maildir/tmp"
+    chown -R 5000:5000 "$VBASE/$DOMAIN/$user"
+    chmod -R 0700 "$VBASE/$DOMAIN/$user"
+
+    echo ">> перезапускаю Postfix/Dovecot"
+    systemctl reload postfix
+    systemctl reload dovecot
+
+    echo ">> Nextcloud: создаю юзера"
+    OC_PASS="$pass" sudo -u www-data --preserve-env=OC_PASS \
+      php "$NC/occ" user:add --password-from-env --display-name "$user" "$user"\
+
+    echo ">> Nextcloud: задаю email (для авто-провижининга Mail)"
+    sudo -u www-data php "$NC/occ" user:setting "$user" settings email "$email"
+
+
+    echo "ГОТОВО: создан $email"
+    ;;
+
+  passwd)
+    pass="${3:-}"
+    [ -n "$pass" ] || { echo "use: mailctl passwd <user> <new_password>" >&2; exit 1; }
+    grep -q "^$email:" "$DUSERS" 2>/dev/null || { echo "ОШИБКА: нет $email" >&2; exit 1; }
+
+    echo ">> Dovecot: меняю пароль"
+    hash="$(doveadm pw -s SHA512-CRYPT -p "$pass")"
+    awk -F: -v u="$email" -v h="$hash" 'BEGIN{OFS=":"} $1==u{$2=h} {print}' \
+      "$DUSERS" > "$DUSERS.tmp"
+    mv "$DUSERS.tmp" "$DUSERS"
+    systemctl reload dovecot
+
+    echo ">> Nextcloud: сбрасываю пароль"
+    OC_PASS="$pass" sudo -u www-data --preserve-env=OC_PASS \
+      php "$NC/occ" user:resetpassword --password-from-env "$user"
+
+    echo "ГОТОВО: пароль обновлён для $email"
+    echo "Если открыта сессия Mail — перелогинься в Nextcloud."
+    ;;
+
+  delete)
+    purge="${3:-}"
+
+    echo ">> Dovecot: удаляю $email"
+    grep -v "^$email:" "$DUSERS" > "$DUSERS.tmp" 2>/dev/null || true
+    mv "$DUSERS.tmp" "$DUSERS"
+
+    echo ">> Postfix: удаляю ящик"
+    grep -v "^$email[[:space:]]" "$PVMBOX" > "$PVMBOX.tmp" 2>/dev/null || true
+    mv "$PVMBOX.tmp" "$PVMBOX"
+    postmap "$PVMBOX"
+
+    echo ">> перезапускаю Postfix/Dovecot"
+    systemctl reload postfix
+    systemctl reload dovecot
+
+    echo ">> Nextcloud: удаляю юзера"
+    sudo -u www-data php "$NC/occ" user:delete "$user" || echo "  (NC-юзера не было)"
+
+    if [ "$purge" = "--purge" ]; then
+      rm -rf "$VBASE/$DOMAIN/$user"
+      echo ">> Maildir удалён"
+    else
+      echo ">> Maildir оставлен: $VBASE/$DOMAIN/$user (--purge чтобы снести)"
+    fi
+    echo "ГОТОВО: удалён $email"
+    ;;
+
+  list)
+    echo "=== Почта ($DUSERS) ==="
+    cut -d: -f1 "$DUSERS" 2>/dev/null || echo "(нет)"
+    echo
+    echo "=== Nextcloud ==="
+    sudo -u www-data php "$NC/occ" user:list
+    ;;
+
+  *)
+    echo "use: mailctl {create|passwd|delete|list} ..." >&2
+    exit 1 ;;
+esac

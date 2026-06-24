@@ -1,0 +1,6 @@
+---
+- name: run occ upgrade
+  command: php occ upgrade
+  args:
+    chdir: "{{ nextcloud_webroot }}"
+  become_user: www-data

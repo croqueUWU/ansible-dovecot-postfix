@@ -1,0 +1,178 @@
+---
+- name: Get installed apps list
+  command: php occ app:list --output json
+  args:
+    chdir: "{{ nextcloud_webroot }}"
+  become_user: www-data
+  register: nc_apps_list
+  changed_when: false
+
+- name: Parse apps list
+  set_fact:
+    nc_apps: "{{ nc_apps_list.stdout | from_json }}"
+
+- name: Install mail app
+  command: php occ app:install mail
+  args:
+    chdir: "{{ nextcloud_webroot }}"
+  become_user: www-data
+  when: "'mail' not in (nc_apps.enabled | default({})) and 'mail' not in (nc_apps.disabled | default({}))"
+  notify: run occ upgrade
+
+- name: Enable mail app
+  command: php occ app:enable mail
+  args:
+    chdir: "{{ nextcloud_webroot }}"
+  become_user: www-data
+  when: "'mail' not in (nc_apps.enabled | default({}))"
+  changed_when: true
+
+- name: Disable password policy checks
+  command: php occ config:app:set password_policy enforceHaveIBeenPwned --value=0
+  args:
+    chdir: "{{ nextcloud_webroot }}"
+  become: true
+  become_user: www-data
+  changed_when: false
+
+- name: Create nextcloud users
+  command: >
+    php occ user:add
+    --password-from-env
+    --display-name="{{ item.name }}"
+    {{ item.name }}
+  environment:
+    OC_PASS: "{{ item.password }}"
+  args:
+    chdir: "{{ nextcloud_webroot }}"
+  become: true
+  become_user: www-data
+  loop: "{{ mail_users }}"
+  ignore_errors: true
+
+- name: Set email for nextcloud users (for mail provisioning match)
+  command: >
+    php occ user:setting {{ item.name }} settings email "{{ item.name }}@{{ item.domain }}"
+  args:
+    chdir: "{{ nextcloud_webroot }}"
+  become: true
+  become_user: www-data
+  loop: "{{ mail_users }}"
+  changed_when: false
+
+- name: Provision Mail account template (idempotent)
+  community.mysql.mysql_query:
+    login_db: "{{ nextcloud_db_name }}"
+    login_unix_socket: /var/run/mysqld/mysqld.sock
+    query: >
+      INSERT INTO oc_mail_provisionings
+        (provisioning_domain, email_template,
+         imap_user, imap_host, imap_port, imap_ssl_mode,
+         smtp_user, smtp_host, smtp_port, smtp_ssl_mode,
+         master_password_enabled)
+      VALUES
+        (%(domain)s, %(tmpl)s,
+         %(tmpl)s, %(domain)s, %(imap_port)s, 'ssl',
+         %(tmpl)s, %(domain)s, %(smtp_port)s, 'ssl',
+         0)
+      ON DUPLICATE KEY UPDATE
+        email_template = VALUES(email_template),
+        imap_host      = VALUES(imap_host),
+        imap_port      = VALUES(imap_port),
+        imap_ssl_mode  = VALUES(imap_ssl_mode),
+        smtp_host      = VALUES(smtp_host),
+        smtp_port      = VALUES(smtp_port),
+        smtp_ssl_mode  = VALUES(smtp_ssl_mode),
+        master_password_enabled = VALUES(master_password_enabled)
+    named_args:
+      domain: "{{ domain }}"
+      tmpl: "%USERID%@{{ domain }}"
+      imap_port: "{{ dovecot_imaps_port }}"
+      smtp_port: "{{ postfix_smtps_port }}"
+
+- name: Deploy mail provisioning config
+  template:
+    src: mail-provisioning.json.j2
+    dest: "{{ nextcloud_webroot }}/config/mail-provisioning.json"
+    owner: www-data
+    group: www-data
+    mode: "0640"
+
+
+- name: Set system mail transport to smtp
+  command: php occ config:system:set mail_smtpmode --value=smtp
+  args:
+    chdir: "{{ nextcloud_webroot }}"
+  become_user: www-data
+  changed_when: false
+
+- name: Set system mail smtp host
+  command: php occ config:system:set mail_smtphost --value="{{ nextcloud_mail_smtp_host }}"
+  args:
+    chdir: "{{ nextcloud_webroot }}"
+  become_user: www-data
+  changed_when: false
+
+- name: Set system mail smtp port
+  command: php occ config:system:set mail_smtpport --value="{{ nextcloud_mail_smtp_port }}" --type=integer
+  args:
+    chdir: "{{ nextcloud_webroot }}"
+  become_user: www-data
+  changed_when: false
+
+- name: Set system mail smtp encryption
+  command: php occ config:system:set mail_smtpsecure --value="{{ nextcloud_mail_smtp_ssl }}"
+  args:
+    chdir: "{{ nextcloud_webroot }}"
+  become_user: www-data
+  changed_when: false
+
+- name: Set system mail smtp auth
+  command: php occ config:system:set mail_smtpauth --value=1 --type=integer
+  args:
+    chdir: "{{ nextcloud_webroot }}"
+  become_user: www-data
+  changed_when: false
+
+- name: Set system mail smtp user
+  command: php occ config:system:set mail_smtpname --value="{{ mail_users[0].name }}@{{ mail_users[0].domain }}"
+  args:
+    chdir: "{{ nextcloud_webroot }}"
+  become_user: www-data
+  changed_when: false
+
+- name: Set system mail smtp password
+  command: php occ config:system:set mail_smtppassword --value="{{ mail_users[0].password }}"
+  args:
+    chdir: "{{ nextcloud_webroot }}"
+  become_user: www-data
+  changed_when: false
+
+- name: Set system mail from address
+  command: php occ config:system:set mail_from_address --value="noreply"
+  args:
+    chdir: "{{ nextcloud_webroot }}"
+  become_user: www-data
+  changed_when: false
+
+- name: Set system mail domain
+  command: php occ config:system:set mail_domain --value="{{ domain }}"
+  args:
+    chdir: "{{ nextcloud_webroot }}"
+  become_user: www-data
+  changed_when: false
+
+- name: Add mail sync cron job
+  cron:
+    name: "nextcloud mail sync"
+    minute: "*/5"
+    job: "php -f {{ nextcloud_webroot }}/cron.php"
+    user: www-data
+
+- name: Deploy mailctl user-management script
+  template:
+    src: mailctl.sh.j2
+    dest: /usr/local/sbin/mailctl
+    owner: root
+    group: root
+    mode: "0750"

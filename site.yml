@@ -1,0 +1,106 @@
+---
+- name: Deploy nextcloud
+  hosts: nextcloud_server
+  become: true
+  gather_facts: true
+  tags: [nextcloud]
+  roles:
+    - role: nextcloud
+      tags: [nextcloud]
+
+- name: Common setup
+  hosts: all
+  become: true
+  gather_facts: true
+  tags: [common]
+  roles:
+    - common
+
+- name: Deploy final nginx config
+  hosts: nextcloud_server
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Deploy final nginx vhost
+      template:
+        src: roles/nextcloud/templates/nextcloud-nginx.conf.j2
+        dest: /etc/nginx/sites-available/nextcloud
+        owner: root
+        group: root
+        mode: "0644"
+      notify: restart nginx
+  handlers:
+    - name: restart nginx
+      service:
+        name: nginx
+        state: restarted
+
+- name: Deploy mail server
+  hosts: mail_server
+  become: true
+  gather_facts: true
+  tags: [mail]
+  roles:
+    - role: dovecot
+      tags: [dovecot]
+    - role: postfix
+      tags: [postfix]
+
+- name: Deploy antivirus (ClamAV + Amavis)
+  hosts: mail_server
+  become: true
+  gather_facts: true
+  tags: [clamav, mail]
+  roles:
+    - role: clamav
+      tags: [clamav]
+
+- name: Deploy nextcloud mail app
+  hosts: nextcloud_server
+  become: true
+  gather_facts: true
+  tags: [nextcloud-mail]
+  roles:
+    - role: nextcloud-mail
+      tags: [nextcloud-mail]
+
+- name: Verify services
+  hosts: all
+  become: true
+  gather_facts: false
+  tags: [verify]
+  tasks:
+    - name: Check postfix
+      command: systemctl is-active postfix
+      register: postfix_status
+      changed_when: false
+      failed_when: false
+      when: inventory_hostname in groups['mail_server']
+
+    - name: Check dovecot
+      command: systemctl is-active dovecot
+      register: dovecot_status
+      changed_when: false
+      failed_when: false
+      when: inventory_hostname in groups['mail_server']
+
+    - name: Check nginx
+      command: systemctl is-active nginx
+      register: nginx_status
+      changed_when: false
+      failed_when: false
+      when: inventory_hostname in groups['nextcloud_server']
+
+    - name: Report mail server status
+      debug:
+        msg:
+          - "postfix: {{ postfix_status.stdout | default('n/a') }}"
+          - "dovecot: {{ dovecot_status.stdout | default('n/a') }}"
+      when: inventory_hostname in groups['mail_server']
+
+    - name: Report nextcloud status
+      debug:
+        msg:
+          - "nginx: {{ nginx_status.stdout | default('n/a') }}"
+          - "url: https://{{ nextcloud_domain }}"
+      when: inventory_hostname in groups['nextcloud_server']
